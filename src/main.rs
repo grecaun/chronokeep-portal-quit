@@ -8,8 +8,30 @@ pub const ZERO_CONF_URI: &str = "224.0.44.88:4488";
 pub mod requests;
 pub mod notifications;
 
+/// Works out what to send to the portal from the program's argument: the quit command with no
+/// argument, or a notification. Returns None for an argument it doesn't know, so a typo or an
+/// old command never shuts the portal down by mistake.
+fn request_for(arg: Option<&str>) -> Option<(requests::Request, &'static str)> {
+    let notification = |kind, msg| Some((requests::Request::SetNoficiation { kind }, msg));
+    match arg {
+        None => Some((requests::Request::Quit, "Sending quit command.")),
+        Some("h" | "hightemp") => notification(notifications::Notification::HighTemp, "Sending high temp notification."),
+        Some("m" | "maxtemp") => notification(notifications::Notification::MaxTemp, "Sending max temp notification."),
+        Some(_) => None,
+    }
+}
+
 fn main() {
-    println!("Attempting to shut down local portal.");
+    let args: Vec<String> = env::args().collect();
+    let (request, msg) = match request_for(args.get(1).map(String::as_str)) {
+        Some(it) => it,
+        None => {
+            println!("Unknown argument provided. {}", args[1]);
+            println!("Run with no argument to shut down the portal, or with hightemp (h) or maxtemp (m) to send a notification.");
+            std::process::exit(1);
+        }
+    };
+    println!("Attempting to contact local portal.");
     let socket: UdpSocket = match UdpSocket::bind(String::from("0.0.0.0:0")) {
         Ok(sock) => sock,
         Err(e) => {
@@ -86,47 +108,6 @@ fn main() {
             return;
         }
     };
-    /*
-        Check which notification/command to send. Default to Quit.
-     */
-    let args: Vec<String> = env::args().collect();
-    let mut request: requests::Request = requests::Request::Quit;
-    let mut msg = "Sending quit command.";
-    if args.len() > 1 {
-        match args[1].as_str() {
-            "d" | "disconnected" => {
-                request = requests::Request::SetNoficiation { kind: notifications::Notification::UpsDisconnected };
-                msg = "Sending UPS disconnected notification.";
-            },
-            "c" | "connected" => {
-                request = requests::Request::SetNoficiation { kind: notifications::Notification::UpsConnected };
-                msg = "Sending UPS connected notification.";
-            },
-            "b" | "onbattery" => {
-                request = requests::Request::SetNoficiation { kind: notifications::Notification::UpsOnBattery };
-                msg = "Sending UPS on battery notification.";
-            },
-            "l" | "lowbattery" => {
-                request = requests::Request::SetNoficiation { kind: notifications::Notification::UpsLowBattery };
-                msg = "Sending UPS low battery notification.";
-            },
-            "o" | "online" => {
-                request = requests::Request::SetNoficiation { kind: notifications::Notification::UpsOnline };
-                msg = "Sending UPS online notification.";
-            },
-            "h" | "hightemp" => {
-                request = requests::Request::SetNoficiation { kind: notifications::Notification::HighTemp };
-                msg = "Sending high temp notification.";
-            },
-            "m" | "maxtemp" => {
-                request = requests::Request::SetNoficiation { kind: notifications::Notification::MaxTemp };
-                msg = "Sending max temp notification.";
-            },
-            arg => {
-                println!("Unknown argument provided. {arg}");
-            }
-        }
-    }
     println!("{msg}");
     match serde_json::to_writer(&sock, &request) {
         Ok(_) => {},
@@ -148,4 +129,36 @@ fn main() {
         }
     }
     println!("All done. Goodbye.");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::request_for;
+
+    fn sent(arg: Option<&str>) -> Option<String> {
+        request_for(arg).map(|(request, _)| serde_json::to_string(&request).unwrap())
+    }
+
+    #[test]
+    fn no_argument_quits() {
+        assert_eq!(sent(None).unwrap(), r#"{"command":"quit"}"#);
+    }
+
+    #[test]
+    fn sends_temperature_notifications() {
+        for arg in ["h", "hightemp"] {
+            assert_eq!(sent(Some(arg)).unwrap(), r#"{"command":"set_noficiation","kind":"HIGH_TEMP"}"#);
+        }
+        for arg in ["m", "maxtemp"] {
+            assert_eq!(sent(Some(arg)).unwrap(), r#"{"command":"set_noficiation","kind":"MAX_TEMP"}"#);
+        }
+    }
+
+    #[test]
+    fn unknown_arguments_send_nothing() {
+        // the old UPS commands, and typos, must not fall back to shutting the portal down
+        for arg in ["d", "disconnected", "c", "connected", "b", "onbattery", "l", "lowbattery", "o", "online", "", "quit", "maxtmp"] {
+            assert!(sent(Some(arg)).is_none(), "{arg:?} shouldn't send anything");
+        }
+    }
 }
